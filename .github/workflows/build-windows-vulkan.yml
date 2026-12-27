@@ -21,7 +21,13 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      # 2. Install Vulkan SDK using the official LunarG installer
+      # 2. Activate Visual Studio C++ compiler environment
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # 3. Install Vulkan SDK
       - name: Install Vulkan SDK
         shell: pwsh
         run: |
@@ -67,15 +73,31 @@ jobs:
 
           Write-Host "Vulkan SDK installed successfully."
 
-      # 3. Verify build tools
-      - name: Verify build tools
+      # 4. Verify all build tools
+      - name: Verify build environment
         shell: pwsh
         run: |
+          Write-Host "========== CMAKE =========="
           cmake --version
-          cl.exe
-          glslc.exe --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "CMake is unavailable."
+          }
 
-      # 4. Configure QuestWend
+          Write-Host "========== MSVC =========="
+          where.exe cl.exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "MSVC compiler was not found."
+          }
+
+          Write-Host "========== VULKAN =========="
+          glslc.exe --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "Vulkan shader compiler is unavailable."
+          }
+
+          Write-Host "All build tools are available."
+
+      # 5. Configure QuestWend
       - name: Configure CMake
         shell: pwsh
         run: |
@@ -87,7 +109,7 @@ jobs:
             throw "CMake configuration failed."
           }
 
-      # 5. Compile QuestWend
+      # 6. Compile QuestWend
       - name: Compile QuestWend
         shell: pwsh
         run: |
@@ -100,7 +122,7 @@ jobs:
             throw "QuestWend compilation failed."
           }
 
-      # 6. Package executables and DLL dependencies
+      # 7. Package executables and DLL dependencies
       - name: Package executables
         shell: pwsh
         run: |
@@ -159,7 +181,7 @@ jobs:
 
           Write-Host "Package created successfully."
 
-      # 7. Upload downloadable ZIP
+      # 8. Upload downloadable package
       - name: Upload compiled package
         uses: actions/upload-artifact@v4
         with:
