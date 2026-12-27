@@ -1,0 +1,95 @@
+
+name: Build QuestWend for Windows (Vulkan)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          winget install --id KhronosGroup.VulkanSDK -e --silent --accept-package-agreements --accept-source-agreements
+          if ($LASTEXITCODE -ne 0) {
+            throw "Vulkan SDK installation failed."
+          }
+
+          $sdk = Get-ChildItem "C:\VulkanSDK" -Directory |
+            Where-Object { Test-Path (Join-Path $_.FullName "Bin\glslc.exe") } |
+            Sort-Object Name -Descending |
+            Select-Object -First 1
+
+          if (-not $sdk) {
+            throw "Vulkan SDK not found."
+          }
+
+          "VULKAN_SDK=$($sdk.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "$($sdk.FullName)\Bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+          & "$($sdk.FullName)\Bin\glslc.exe" --version
+
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64 -DQW_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compile QuestWend
+        run: cmake --build build --config Release --target qw-server qw-cli qw-tokenize --parallel 4
+
+      - name: Package executables
+        shell: pwsh
+        run: |
+          $out = "dist\QuestWend-Windows-x64-Vulkan"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+          foreach ($name in @("qw-server.exe", "qw-cli.exe", "qw-tokenize.exe")) {
+            $file = "build\Release\$name"
+            if (!(Test-Path $file)) {
+              throw "Missing executable: $file"
+            }
+            Copy-Item $file $out
+          }
+
+          Get-ChildItem "build\Release" -Filter "*.dll" -File |
+            Copy-Item -Destination $out -Force
+
+          Copy-Item README.md $out
+
+          @'
+          QuestWend Windows x64 Vulkan build
+
+          Executables:
+            qw-server.exe
+            qw-cli.exe
+            qw-tokenize.exe
+
+          Requirements:
+            Windows 10/11 x64
+            Vulkan-capable graphics driver
+            Microsoft Visual C++ 2015-2022 x64 Redistributable
+
+          The Vulkan SDK and model files are not included.
+          Vulkan SSD expert offloading is experimental.
+          '@ | Set-Content "$out\WINDOWS-README.txt"
+
+          Compress-Archive -Path "$out\*" -DestinationPath "dist\QuestWend-Windows-x64-Vulkan.zip" -Force
+
+      - name: Upload compiled package
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuestWend-Windows-x64-Vulkan
+          path: dist/QuestWend-Windows-x64-Vulkan.zip
+          if-no-files-found: error
+          retention-days: 30
