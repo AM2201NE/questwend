@@ -17,60 +17,126 @@ jobs:
     timeout-minutes: 90
 
     steps:
+      # 1. Download QuestWend source
       - name: Checkout source
         uses: actions/checkout@v4
 
+      # 2. Install Vulkan SDK using the official LunarG installer
       - name: Install Vulkan SDK
         shell: pwsh
         run: |
-          winget install --id KhronosGroup.VulkanSDK -e --silent --accept-package-agreements --accept-source-agreements
-          if ($LASTEXITCODE -ne 0) {
-            throw "Vulkan SDK installation failed."
+          $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
+          $sdkRoot = "C:\VulkanSDK"
+
+          Write-Host "Downloading official LunarG Vulkan SDK..."
+
+          Invoke-WebRequest `
+            -Uri "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe" `
+            -OutFile $installer
+
+          if (!(Test-Path $installer)) {
+            throw "Vulkan SDK download failed."
           }
 
-          $sdk = Get-ChildItem "C:\VulkanSDK" -Directory |
-            Where-Object { Test-Path (Join-Path $_.FullName "Bin\glslc.exe") } |
+          Write-Host "Installing Vulkan SDK..."
+
+          & $installer --accept-licenses --default-answer --confirm-command install
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Vulkan SDK installation failed. Exit code: $LASTEXITCODE"
+          }
+
+          $sdk = Get-ChildItem $sdkRoot -Directory |
+            Where-Object {
+              Test-Path (Join-Path $_.FullName "Bin\glslc.exe")
+            } |
             Sort-Object Name -Descending |
             Select-Object -First 1
 
-          if (-not $sdk) {
-            throw "Vulkan SDK not found."
+          if (!$sdk) {
+            throw "Vulkan SDK installed, but glslc.exe was not found."
           }
 
-          "VULKAN_SDK=$($sdk.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-          "$($sdk.FullName)\Bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+          "VULKAN_SDK=$($sdk.FullName)" |
+            Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+          "$($sdk.FullName)\Bin" |
+            Out-File $env:GITHUB_PATH -Append -Encoding utf8
 
           & "$($sdk.FullName)\Bin\glslc.exe" --version
 
+          Write-Host "Vulkan SDK installed successfully."
+
+      # 3. Verify build tools
+      - name: Verify build tools
+        shell: pwsh
+        run: |
+          cmake --version
+          cl.exe
+          glslc.exe --version
+
+      # 4. Configure QuestWend
       - name: Configure CMake
-        run: cmake -S . -B build -A x64 -DQW_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 `
+            -DQW_VULKAN=ON `
+            -DCMAKE_BUILD_TYPE=Release
 
+          if ($LASTEXITCODE -ne 0) {
+            throw "CMake configuration failed."
+          }
+
+      # 5. Compile QuestWend
       - name: Compile QuestWend
-        run: cmake --build build --config Release --target qw-server qw-cli qw-tokenize --parallel 4
+        shell: pwsh
+        run: |
+          cmake --build build `
+            --config Release `
+            --target qw-server qw-cli qw-tokenize `
+            --parallel 4
 
+          if ($LASTEXITCODE -ne 0) {
+            throw "QuestWend compilation failed."
+          }
+
+      # 6. Package executables and DLL dependencies
       - name: Package executables
         shell: pwsh
         run: |
           $out = "dist\QuestWend-Windows-x64-Vulkan"
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
 
-          foreach ($name in @("qw-server.exe", "qw-cli.exe", "qw-tokenize.exe")) {
+          New-Item -ItemType Directory -Force -Path $out |
+            Out-Null
+
+          $executables = @(
+            "qw-server.exe",
+            "qw-cli.exe",
+            "qw-tokenize.exe"
+          )
+
+          foreach ($name in $executables) {
             $file = "build\Release\$name"
+
             if (!(Test-Path $file)) {
               throw "Missing executable: $file"
             }
+
             Copy-Item $file $out
+            Write-Host "Packaged $name"
           }
 
           Get-ChildItem "build\Release" -Filter "*.dll" -File |
             Copy-Item -Destination $out -Force
 
-          Copy-Item README.md $out
+          if (Test-Path "README.md") {
+            Copy-Item README.md $out
+          }
 
           @'
-          QuestWend Windows x64 Vulkan build
+          QuestWend Windows x64 Vulkan Build
 
-          Executables:
+          Included executables:
             qw-server.exe
             qw-cli.exe
             qw-tokenize.exe
@@ -80,12 +146,20 @@ jobs:
             Vulkan-capable graphics driver
             Microsoft Visual C++ 2015-2022 x64 Redistributable
 
-          The Vulkan SDK and model files are not included.
-          Vulkan SSD expert offloading is experimental.
+          Notes:
+            Vulkan SDK is not included.
+            Model files are not included.
+            Vulkan expert offloading is experimental.
           '@ | Set-Content "$out\WINDOWS-README.txt"
 
-          Compress-Archive -Path "$out\*" -DestinationPath "dist\QuestWend-Windows-x64-Vulkan.zip" -Force
+          Compress-Archive `
+            -Path "$out\*" `
+            -DestinationPath "dist\QuestWend-Windows-x64-Vulkan.zip" `
+            -Force
 
+          Write-Host "Package created successfully."
+
+      # 7. Upload downloadable ZIP
       - name: Upload compiled package
         uses: actions/upload-artifact@v4
         with:
